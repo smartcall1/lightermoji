@@ -140,3 +140,40 @@ def test_chat_id_missing_refuses_start():
 def test_chat_id_valid_accepts_negative_group_id():
     assert _load_config(_base_env(" -1001234 ")).TELEGRAM_CHAT_ID == "-1001234"
     assert _load_config(_base_env("123")).TELEGRAM_CHAT_ID == "123"
+
+
+def test_lit_avg_entry_valid():
+    import config
+    assert config.lit_avg_entry("5000@3.0,3000@2.6") == pytest.approx(2.85)
+    assert config.lit_avg_entry(" 5000 @ 3 , 3000@2.6 ") == pytest.approx(2.85)
+    assert config.lit_avg_entry("100@1.5") == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("bad", ["", "   ,  ", "5000", "a@3", "0@3", "5000@-1"])
+def test_lit_avg_entry_invalid(bad):
+    import config
+    with pytest.raises(ValueError):
+        config.lit_avg_entry(bad)
+
+
+def test_wallet2_lit_entry_from_lots_and_fallback(monkeypatch):
+    import config
+    base = _base_env("123")
+    with monkeypatch.context() as m:
+        for k in list(os.environ.keys()):
+            m.delenv(k, raising=False)
+        for k, v in base.items():
+            m.setenv(k, v)
+        m.setattr("dotenv.load_dotenv", lambda *a, **kw: None)
+        importlib.reload(config)
+        assert config.LIGHTER_WALLET2_LIT_ENTRY == pytest.approx(2.85)
+
+        m.setenv("LIGHTER_WALLET2_LIT_LOTS", "")
+        m.setenv("LIGHTER_WALLET2_LIT_ENTRY", "3.1")
+        importlib.reload(config)
+        assert config.LIGHTER_WALLET2_LIT_ENTRY == pytest.approx(3.1)
+
+    with patch.dict(os.environ, base, clear=True):
+        with patch("dotenv.load_dotenv"):
+            importlib.reload(config)
+

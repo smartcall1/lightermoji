@@ -25,8 +25,37 @@ LIGHTER_WALLET: str = os.environ["LIGHTER_WALLET"]
 LIGHTER_WALLET2: str = os.getenv(
     "LIGHTER_WALLET2", "0x43ceaa361bab42FF5a46Cb2cb3E2d90E95ddB6Bb"
 ).strip()
-# 지갑2 LIT Staking 평단(USD/LIT) — 손익 = 평가액 - 개수×평단 (싸장님 11-05: $3.0)
-LIGHTER_WALLET2_LIT_ENTRY: float = float(os.getenv("LIGHTER_WALLET2_LIT_ENTRY", "3.0"))
+# 지갑2 LIT Staking 평단(USD/LIT) — 손익 = 평가액 - 개수×평단 (싸장님 11-27: 5000@3.0 + 3000@2.6 = 평단 2.85)
+def lit_avg_entry(lots: str) -> float:
+    total_qty = 0.0
+    total_cost = 0.0
+    parts = [p.strip() for p in lots.split(",") if p.strip()]
+    if not parts:
+        raise ValueError(f"Empty lots: {lots!r}")
+    for part in parts:
+        if "@" not in part:
+            raise ValueError(f"Invalid lot format: {part!r}")
+        q_str, p_str = part.split("@", 1)
+        try:
+            qty = float(q_str.strip())
+            price = float(p_str.strip())
+        except ValueError:
+            raise ValueError(f"Invalid lot number: {part!r}") from None
+        if qty <= 0 or price <= 0:
+            raise ValueError(f"Non-positive lot value: {part!r}")
+        total_qty += qty
+        total_cost += qty * price
+    if total_qty <= 0:
+        raise ValueError(f"Zero total quantity: {lots!r}")
+    return total_cost / total_qty
+
+
+LIGHTER_WALLET2_LIT_LOTS: str = os.getenv("LIGHTER_WALLET2_LIT_LOTS", "5000@3.0,3000@2.6")
+LIGHTER_WALLET2_LIT_ENTRY: float = (
+    lit_avg_entry(LIGHTER_WALLET2_LIT_LOTS)
+    if LIGHTER_WALLET2_LIT_LOTS.strip()
+    else float(os.getenv("LIGHTER_WALLET2_LIT_ENTRY", "3.0"))
+)
 LIGHTER_ACCOUNT_INDEX: int | None = (
     int(os.environ["LIGHTER_ACCOUNT_INDEX"])
     if os.environ.get("LIGHTER_ACCOUNT_INDEX", "").strip()
