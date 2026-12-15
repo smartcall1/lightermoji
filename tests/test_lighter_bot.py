@@ -278,3 +278,48 @@ def test_register_jobs_real_scheduler_keeps_grace():
     register_jobs(app.job_queue)
     jobs = [j for j in app.job_queue.scheduler.get_jobs() if j.name != "liq_guard"]  # guard 는 60초 주기라 grace 120초 별도
     assert jobs and all(j.misfire_grace_time == JOB_MISFIRE_GRACE_SEC and j.coalesce for j in jobs)
+
+
+@pytest.mark.asyncio
+async def test_cmd_guard_short_budget_splits(tmp_path, monkeypatch, mock_update, mock_context):
+    import runtime_flags
+    import config
+    from lighter_bot import cmd_guard
+
+    monkeypatch.setattr(runtime_flags, "FLAGS_PATH", str(tmp_path / "data" / "runtime_flags.json"))
+    monkeypatch.setattr(config, "LIQ_GUARD_ALLOW_SHORT", False)
+    monkeypatch.setattr(config, "LIQ_GUARD_BUDGET_USD", 100.0)
+    monkeypatch.setattr(config, "LIQ_GUARD_MAX_SPLITS", 0)
+
+    mock_context.args = ["short", "on"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.allow_short() is True
+    assert "켜짐" in mock_update.message.reply_text.call_args[0][0]
+
+    mock_context.args = ["short", "off"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.allow_short() is False
+    assert "꺼짐" in mock_update.message.reply_text.call_args[0][0]
+
+    mock_context.args = ["budget", "1000"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.guard_budget_usd() == pytest.approx(1000.0)
+    assert "$1,000.00" in mock_update.message.reply_text.call_args[0][0]
+
+    mock_context.args = ["budget", "-10"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.guard_budget_usd() == pytest.approx(1000.0)
+
+    mock_context.args = ["splits", "5"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.guard_max_splits() == 5
+    assert "5회" in mock_update.message.reply_text.call_args[0][0]
+
+    mock_context.args = ["splits", "1.5"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.guard_max_splits() == 5
+
+    mock_context.args = ["splits", "0"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.guard_max_splits() == 0
+    assert "무제한" in mock_update.message.reply_text.call_args[0][0]

@@ -111,3 +111,29 @@ def test_close_failure_keeps_result_and_closes_other(monkeypatch):
     tx_hash, err = asyncio.run(_buy())
     assert tx_hash == "hash" and err is None
     assert t.api_client.closed
+
+
+def test_limit_sell_signs_ask_and_closes(monkeypatch):
+    captured = []
+
+    class CapturingSigner(FakeSigner):
+        def sign_create_order(self, **kw):
+            captured.append(kw)
+            return super().sign_create_order(**kw)
+
+    for fail in (False, True):
+        s, t = CapturingSigner(), FakeTxApi(fail=fail)
+        _patch(monkeypatch, s, t)
+        tx_hash, err = asyncio.run(lc.place_limit_sell(2, 5.0, 1.25, 4, 2, 77, 1))
+        assert s.api_client.closed and t.api_client.closed
+        if not fail:
+            assert tx_hash == "hash" and err is None
+        else:
+            assert tx_hash is None and err is not None
+
+    assert len(captured) == 2
+    for kw in captured:
+        assert kw["is_ask"] is True
+        assert kw["order_type"] == FakeSigner.ORDER_TYPE_LIMIT
+        assert kw["time_in_force"] == FakeSigner.ORDER_TIME_IN_FORCE_GOOD_TILL_TIME
+        assert kw["reduce_only"] is False

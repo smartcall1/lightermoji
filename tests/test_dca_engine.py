@@ -372,3 +372,55 @@ async def test_settle_gives_up_after_retries_without_new_order(monkeypatch):
     assert len(ex.placed) == 1, f"조회 실패 중 추가 주문 발생: {ex.events}"
     assert ex.status_calls == SETTLE_ATTEMPTS
     assert result.error is not None and "주문 상태 조회 실패" in result.error
+
+
+def test_calc_order_price_is_ask_chases_downward():
+    assert _calc_order_price(100.0, 0, 0.05, 0.1, is_ask=True) == pytest.approx(99.9)
+    assert _calc_order_price(100.0, 2, 0.05, 0.1, is_ask=True) == pytest.approx(99.8)
+
+
+class _ShortFakeExchange(_FakeExchange):
+    def __init__(self, fill_plan):
+        super().__init__(fill_plan)
+        self.sell_placed: list[dict] = []
+
+    async def place_limit_sell(self, *, market_id, base_amount_float, price_float,
+                               price_decimals, size_decimals, client_order_index, account_index):
+        res = await super().place_limit_buy(
+            market_id=market_id, base_amount_float=base_amount_float, price_float=price_float,
+            price_decimals=price_decimals, size_decimals=size_decimals,
+            client_order_index=client_order_index, account_index=account_index,
+        )
+        self.sell_placed.append(self.placed[-1])
+        return res
+
+
+async def test_execute_guard_short_uses_place_limit_sell_and_downward_prices(monkeypatch):
+    import dca_engine as eng
+    import lighter_client
+
+    ex = _ShortFakeExchange(fill_plan={0: 0.0, 1: 1.0})
+    _install(monkeypatch, ex, price=10.0)
+    # place_limit_buy 가 호출되면 실패하도록 막고 place_limit_sell 만 연결
+    async def fail_buy(**kw):
+        raise AssertionError("place_limit_buy should not be called when is_ask=True")
+
+    monkeypatch.setattr(eng, "place_limit_buy", fail_buy)
+    monkeypatch.setattr(eng, "place_limit_sell", ex.place_limit_sell)
+    monkeypatch.setattr(lighter_client, "add_isolated_margin", lambda *a, **kw: _coro(None))
+
+    async def acct_with_pos():
+        return {
+            "available_balance": "5000.0",
+            "total_asset_value": "10000.0",
+            "positions": [{"market_id": 123, "symbol": "ANT", "allocated_margin": "200.0",
+                           "position": "100.0", "position_value": "1000.0", "sign": -1}],
+        }
+
+    monkeypatch.setattr(eng, "fetch_account", acct_with_pos)
+    res = await eng.execute_guard("ANTUSD", 123, 0.0, 100.0, 5.0, max_retries=3, is_ask=True)
+
+    assert res.error is None
+    assert res.dca is not None and res.dca.error is None
+    assert len(ex.sell_placed) == 2
+    assert ex.sell_placed[1]["price"] < ex.sell_placed[0]["price"] < 10.0

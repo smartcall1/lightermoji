@@ -6,6 +6,7 @@
 
 import json
 import logging
+import math
 import os
 
 import config
@@ -99,3 +100,45 @@ def set_guard_interval_sec(sec) -> None:
     if isinstance(sec, bool) or not (INTERVAL_MIN <= sec <= INTERVAL_MAX):
         raise ValueError(f"간격은 {INTERVAL_MIN}~{INTERVAL_MAX}초여야 합니다")
     _save({"guard_interval_sec": int(sec)})
+
+
+def allow_short() -> bool:
+    """숏 포지션 청산 방어 허용 여부. 파일 값이 bool 이면 .env 기본값을 덮어쓴다."""
+    val = _load().get("allow_short")
+    if isinstance(val, bool):
+        return val
+    return bool(config.LIQ_GUARD_ALLOW_SHORT)
+
+
+def set_allow_short(enabled: bool) -> None:
+    _save({"allow_short": bool(enabled)})
+
+
+def guard_budget_usd() -> float:
+    """1회 방어 투입 예산(USD). 파일 값이 0보다 큰 유한수이면 .env 기본값을 덮어쓴다."""
+    val = _load().get("guard_budget_usd")
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
+        return float(val)
+    default = float(config.LIQ_GUARD_BUDGET_USD)
+    return default if math.isfinite(default) and default > 0 else 100.0
+
+
+def set_guard_budget_usd(usd: float) -> None:
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd <= 0:
+        raise ValueError("budget 은 0보다 큰 숫자여야 합니다")
+    _save({"guard_budget_usd": float(usd)})
+
+
+def guard_max_splits() -> int:
+    """종목당 최대 분할 투입 횟수(0=무제한). 파일 값이 0 이상 정수이면 .env 기본값을 덮어쓴다."""
+    val = _load().get("guard_max_splits")
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        return val
+    default = int(config.LIQ_GUARD_MAX_SPLITS)
+    return default if default >= 0 else 0
+
+
+def set_guard_max_splits(n: int) -> None:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise ValueError("분할 상한은 0 이상의 정수여야 합니다 (0=무제한)")
+    _save({"guard_max_splits": int(n)})

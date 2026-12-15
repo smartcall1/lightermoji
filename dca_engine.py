@@ -8,7 +8,7 @@ from enum import Enum
 
 from monitor import fetch_account, parse_positions, fmt_price, fmt_liq, SYMBOL_NAMES, unit_for
 from lighter_client import (
-    fetch_market_info, place_limit_buy, place_market_close, fetch_mark_price,
+    fetch_market_info, place_limit_buy, place_limit_sell, place_market_close, fetch_mark_price,
     fetch_active_order, fetch_order_record, cancel_order, get_account_index,
 )
 from config import (
@@ -59,8 +59,16 @@ def _check_safety(
     return None
 
 
-def _calc_order_price(base_price: float, retry: int, step_pct: float, premium_pct: float = 0.0) -> float:
-    return base_price * (1 + (premium_pct + retry * step_pct) / 100)
+def _calc_order_price(
+    base_price: float,
+    retry: int,
+    step_pct: float,
+    premium_pct: float = 0.0,
+    *,
+    is_ask: bool = False,
+) -> float:
+    delta = (premium_pct + retry * step_pct) / 100
+    return base_price * (1 - delta if is_ask else 1 + delta)
 
 
 def _find_position(account: dict, symbol: str) -> dict | None:
@@ -142,6 +150,7 @@ async def execute_buynow(symbol: str, notional_usdc: float) -> DCAResult:
 async def _execute_dca_inner(
     symbol: str, target_usdc: float, *,
     guard: bool = False, max_retries: int | None = None, coi_base: int | None = None,
+    is_ask: bool = False,
 ) -> DCAResult:
     log.info("[DCA] %s $%.2f 시작", symbol, target_usdc)
     account_index = await get_account_index()
@@ -185,7 +194,9 @@ async def _execute_dca_inner(
         )
 
     for retry in range(max_retries if max_retries is not None else ORDER_MAX_RETRIES):
-        limit_price = _calc_order_price(base_price, retry, ORDER_PRICE_STEP_PCT, ORDER_FIRST_PREMIUM_PCT)
+        limit_price = _calc_order_price(
+            base_price, retry, ORDER_PRICE_STEP_PCT, ORDER_FIRST_PREMIUM_PCT, is_ask=is_ask,
+        )
         base_amount = remaining_usdc / limit_price
 
         if base_amount < market["min_base_amount"]:
@@ -194,10 +205,11 @@ async def _execute_dca_inner(
 
         coi = client_order_index + retry
 
-        log.info("[DCA] %s retry=%d price=%.4f amount=%.4f",
-                 symbol, retry, limit_price, base_amount)
+        log.info("[DCA] %s retry=%d price=%.4f amount=%.4f is_ask=%s",
+                 symbol, retry, limit_price, base_amount, is_ask)
 
-        _tx_hash, err = await place_limit_buy(
+        place_fn = place_limit_sell if is_ask else place_limit_buy
+        _tx_hash, err = await place_fn(
             market_id=market_id,
             base_amount_float=base_amount,
             price_float=limit_price,
@@ -312,7 +324,7 @@ GUARD_VERIFY_INTERVAL_SEC = 3.0
 
 async def execute_guard(
     symbol: str, market_id: int, collateral_usdc: float, buy_margin: float, leverage: float,
-    replan=None, max_retries: int | None = None,
+    replan=None, max_retries: int | None = None, is_ask: bool = False,
 ) -> GuardResult:
     """청산 방어 투입 1회: 담보 추가 -> 반영 확인 -> (남는 금액) 지정가 매수.
 
@@ -365,6 +377,7 @@ async def execute_guard(
         res.dca = await _execute_dca_inner(
             symbol, m * leverage, guard=True,
             max_retries=max_retries, coi_base=_next_guard_coi_base(),
+            is_ask=is_ask,
         )
         if res.dca.error:
             res.error = res.dca.error

@@ -145,6 +145,9 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"  /guard off|shadow|live            — 청산 방어 투입 모드\n"
         f"  /guard share <0~1>                — 담보 비중\n"
         f"  /guard interval <초>              — 감시 간격(5~300)\n"
+        f"  /guard short on|off               — 숏 포지션 방어 허용\n"
+        f"  /guard budget <USD>               — 1회 투입 예산\n"
+        f"  /guard splits <N>                 — 분할 상한(0=무제한)\n"
         f"  /guardstatus                      — 방어 투입 현황"
     )
 
@@ -696,7 +699,11 @@ async def cmd_dcaon(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     args = [a.lower() for a in (ctx.args or [])]
-    usage = "사용법: /guard off|shadow|live  |  /guard share <0~1>  |  /guard interval <5~300초>"
+    usage = (
+        "사용법: /guard off|shadow|live  |  /guard share <0~1>  |  "
+        "/guard interval <5~300초>  |  /guard short on|off  |  "
+        "/guard budget <USD>  |  /guard splits <N>"
+    )
     if len(args) == 2 and args[0] == "interval":
         try:
             sec = int(args[1])
@@ -718,6 +725,30 @@ async def cmd_guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text("share 는 0~1 사이 숫자여야 해요. 예: /guard share 1.0")
             return
         await update.message.reply_text(f"담보 비중: {share:.2f} (1.0 = 담보만, 0.3 = 담보 3 : 매수 7)")
+        return
+    if len(args) == 2 and args[0] == "short" and args[1] in ("on", "off"):
+        enabled = args[1] == "on"
+        runtime_flags.set_allow_short(enabled)
+        await update.message.reply_text(f"숏 포지션 방어: {'켜짐' if enabled else '꺼짐'}")
+        return
+    if len(args) == 2 and args[0] == "budget":
+        try:
+            usd = float(args[1])
+            runtime_flags.set_guard_budget_usd(usd)
+        except ValueError:
+            await update.message.reply_text("예산은 0보다 큰 숫자(USD)여야 해요. 예: /guard budget 1000")
+            return
+        await update.message.reply_text(f"방어 1회 예산: ${usd:,.2f}")
+        return
+    if len(args) == 2 and args[0] == "splits":
+        try:
+            n = int(args[1])
+            runtime_flags.set_guard_max_splits(n)
+        except ValueError:
+            await update.message.reply_text("분할 상한은 0 이상의 정수여야 해요 (0=무제한). 예: /guard splits 5")
+            return
+        label = "무제한" if n == 0 else f"{n}회"
+        await update.message.reply_text(f"종목당 분할 상한: {label}")
         return
     await update.message.reply_text(usage)
 

@@ -177,3 +177,27 @@ def test_wallet2_lit_entry_from_lots_and_fallback(monkeypatch):
         with patch("dotenv.load_dotenv"):
             importlib.reload(config)
 
+
+def test_liq_guard_short_and_split_config():
+    cfg = _load_config(_base_env("123"))
+    assert cfg.LIQ_GUARD_ALLOW_SHORT is False
+    assert cfg.LIQ_GUARD_MAX_SPLITS == 0
+    assert cfg.LIQ_GUARD_SYMBOLS == []
+
+    env = {
+        **_base_env("123"),
+        "LIQ_GUARD_ALLOW_SHORT": "true",
+        "LIQ_GUARD_MAX_SPLITS": "5",
+        "LIQ_GUARD_SYMBOLS": " ant , btcUSD , ",
+    }
+    cfg2 = _load_config(env)
+    assert cfg2.LIQ_GUARD_ALLOW_SHORT is True
+    assert cfg2.LIQ_GUARD_MAX_SPLITS == 5
+    assert cfg2.LIQ_GUARD_SYMBOLS == ["ANT", "BTCUSD"]
+
+    cfg3 = _load_config({**_base_env("123"), "LIQ_GUARD_MAX_SPLITS": "-3", "LIQ_GUARD_SYMBOLS": " , "})
+    assert cfg3.LIQ_GUARD_MAX_SPLITS == 0
+    assert cfg3.LIQ_GUARD_SYMBOLS == []
+    # 다른 테스트를 위해 기본 env 로 복원
+    _load_config(_base_env("123"))
+

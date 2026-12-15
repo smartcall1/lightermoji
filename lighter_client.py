@@ -203,20 +203,55 @@ async def place_limit_buy(
     account_index: int,
 ) -> tuple[str | None, str | None]:
     """지정가 매수 주문 전송. (tx_hash, error_msg) 반환."""
+    return await _place_limit_order(
+        market_id, base_amount_float, price_float,
+        price_decimals, size_decimals, client_order_index, account_index,
+        is_ask=False,
+    )
+
+
+async def place_limit_sell(
+    market_id: int,
+    base_amount_float: float,
+    price_float: float,
+    price_decimals: int,
+    size_decimals: int,
+    client_order_index: int,
+    account_index: int,
+) -> tuple[str | None, str | None]:
+    """지정가 매도 주문 전송. (tx_hash, error_msg) 반환."""
+    return await _place_limit_order(
+        market_id, base_amount_float, price_float,
+        price_decimals, size_decimals, client_order_index, account_index,
+        is_ask=True,
+    )
+
+
+async def _place_limit_order(
+    market_id: int,
+    base_amount_float: float,
+    price_float: float,
+    price_decimals: int,
+    size_decimals: int,
+    client_order_index: int,
+    account_index: int,
+    *,
+    is_ask: bool,
+) -> tuple[str | None, str | None]:
     signer = _make_signer(account_index)
     tx_api = _make_tx_api()
     try:
-        return await _place_limit_buy(
+        return await _send_limit_order(
             signer, tx_api, market_id, base_amount_float, price_float,
-            price_decimals, size_decimals, client_order_index,
+            price_decimals, size_decimals, client_order_index, is_ask=is_ask,
         )
     finally:
         await _close_clients(signer, tx_api)
 
 
-async def _place_limit_buy(
+async def _send_limit_order(
     signer, tx_api, market_id, base_amount_float, price_float,
-    price_decimals, size_decimals, client_order_index,
+    price_decimals, size_decimals, client_order_index, *, is_ask: bool,
 ) -> tuple[str | None, str | None]:
     price_int = encode_price(price_float, price_decimals)
     amount_int = encode_amount(base_amount_float, size_decimals)
@@ -226,7 +261,7 @@ async def _place_limit_buy(
         client_order_index=client_order_index,
         base_amount=amount_int,
         price=price_int,
-        is_ask=False,  # False = 매수(bid)
+        is_ask=is_ask,  # False = 매수(bid), True = 매도(ask)
         order_type=signer.ORDER_TYPE_LIMIT,
         time_in_force=signer.ORDER_TIME_IN_FORCE_GOOD_TILL_TIME,
         reduce_only=False,
@@ -239,7 +274,7 @@ async def _place_limit_buy(
 
     try:
         await tx_api.send_tx(tx_type=tx_type, tx_info=tx_info)
-        log.info("주문 전송 완료: tx_hash=%s", tx_hash)
+        log.info("주문 전송 완료: is_ask=%s tx_hash=%s", is_ask, tx_hash)
         return tx_hash, None
     except Exception as e:
         return None, f"전송 실패: {e}"

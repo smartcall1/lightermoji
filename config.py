@@ -133,6 +133,11 @@ LIQ_GUARD_MARKET_CACHE_SEC: int = int(os.getenv("LIQ_GUARD_MARKET_CACHE_SEC", "3
 LIQ_GUARD_BLOCK_IMF_SOURCE: str = os.getenv("LIQ_GUARD_BLOCK_IMF_SOURCE", "conservative").strip().lower()
 LIQ_GUARD_ALERT_COOLDOWN_SEC: int = int(os.getenv("LIQ_GUARD_ALERT_COOLDOWN_SEC", "600"))
 LIQ_GUARD_SHADOW_HOURLY_SEC: int = int(os.getenv("LIQ_GUARD_SHADOW_HOURLY_SEC", "3600"))
+LIQ_GUARD_ALLOW_SHORT: bool = _env_bool("LIQ_GUARD_ALLOW_SHORT", False)
+LIQ_GUARD_MAX_SPLITS: int = max(0, int(os.getenv("LIQ_GUARD_MAX_SPLITS", "0").strip() or "0"))
+LIQ_GUARD_SYMBOLS: list[str] = [
+    s.strip().upper() for s in os.getenv("LIQ_GUARD_SYMBOLS", "").split(",") if s.strip()
+]
 
 BASE_URL: str = "https://mainnet.zklighter.elliot.ai"
 API_BASE: str = f"{BASE_URL}/api/v1"

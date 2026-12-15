@@ -801,3 +801,234 @@ async def test_tick_stores_lev_and_side_for_status(monkeypatch):
     await w.tick()
     st = next(iter(liq_guard._status.values()))
     assert st["side"] == "롱" and st["lev"] > 0
+
+
+# ── 13. 숏 포지션 청산 방어 & 분할 상한 & 종목 필터 ──
+ANT_MM = {
+    "maintenance_margin_fraction": 600,
+    "min_initial_margin_fraction": 1000,
+    "default_initial_margin_fraction": 1000,
+}
+
+
+def short_pos_x(x, mid=4, symbol="ANT", size=1000.0, mark=1.0, **kw):
+    """차단선(10%)까지 x% 인 숏 isolated 5x 포지션 (ANT 스펙: imf=1000, mmf=600)."""
+    n = size * mark
+    e = n * (0.10 + (x / 100.0) * 1.10)
+    liq = (n + e) / (size * 1.06)
+    base = dict(
+        mid=mid, symbol=symbol, size=size, mark=mark, margin=e, upnl=0.0,
+        sign=-1, margin_mode=1, liq=liq, imf=20.0, entry=mark,
+    )
+    base.update(kw)
+    return raw_pos(**base)
+
+
+def test_short_ant_formulas_and_post_levels():
+    p = parsed(short_pos_x(1.5, size=1000.0, mark=1.0))
+    lv = liq_guard.compute_levels(p, ANT_MM)
+    assert lv["is_short"] is True
+    assert lv["side"] == "Short"
+    assert lv["lev"] == pytest.approx(5.0)
+    n, e, q, mmf, imf = 1000.0, 116.5, 1000.0, 0.06, 0.10
+    expected_x_block = (e / n - imf) / (1 + imf) * 100.0
+    expected_x_part = (e / n - mmf) / (1 + mmf) * 100.0
+    expected_p_part = (n + e) / (q * (1 + mmf))
+    assert lv["x_block"] == pytest.approx(expected_x_block)
+    assert lv["x_part"] == pytest.approx(expected_x_part)
+    assert lv["p_part"] == pytest.approx(expected_p_part)
+
+    # x_block >= 0 + fixed + share=0.0 -> 전액 물타기 ($1,000 마진, $5,000 명목)
+    plan = liq_guard.plan_injection(lv, budget=1000.0, share=0.0, target_pct=4.0)
+    assert plan["collateral"] == pytest.approx(0.0)
+    assert plan["buy_margin"] == pytest.approx(1000.0)
+    assert plan["notional"] == pytest.approx(5000.0)
+
+    after = liq_guard.post_levels(lv, collateral=0.0, buy_margin=1000.0)
+    assert after["p_part"] == pytest.approx((6000.0 + 1116.5) / (6000.0 * 1.06))
+    assert after["p_part"] > lv["p_part"]
+    assert after["x_block"] > lv["x_block"]
+    assert after["x_part"] > lv["x_part"]
+
+
+def test_pre_liq_blocked_zone_allocates_min_collateral_when_share_zero():
+    # 숏 x_block < 0 (차단선 아래) + share=0.0 -> +0.5% 버퍼 해소용 최소 담보 우선 배정
+    lv_s = liq_guard.compute_levels(parsed(short_pos_x(-2.0, size=1000.0, mark=1.0)), ANT_MM)
+    assert lv_s["x_block"] < 0 and lv_s["x_part"] > 0
+    plan_s = liq_guard.plan_injection(lv_s, budget=1000.0, share=0.0, target_pct=4.0)
+    k_min_s = 0.10 + 0.005 * (1 + 0.10)
+    c_need_s = k_min_s * lv_s["n"] - lv_s["e"]
+    assert c_need_s > 0
+    assert plan_s["collateral"] == pytest.approx(c_need_s)
+    assert plan_s["buy_margin"] == pytest.approx(1000.0 - c_need_s)
+    before_order_s = liq_guard.post_levels(lv_s, plan_s["collateral"], 0.0)
+    assert before_order_s["x_block"] == pytest.approx(0.5, abs=1e-6)
+
+    # 롱 x_block < 0 + share=0.0 도 동일하게 최소 담보 우선 배정
+    lv_l = liq_guard.compute_levels(parsed(pos_x(-2.0, size=10.0, mark=100.0)), MM)
+    assert lv_l["x_block"] < 0 and lv_l["x_part"] > 0
+    plan_l = liq_guard.plan_injection(lv_l, budget=100.0, share=0.0, target_pct=4.0)
+    k_min_l = 0.05 + 0.005 * (1 - 0.05)
+    c_need_l = k_min_l * lv_l["n"] - lv_l["e"]
+    assert plan_l["collateral"] == pytest.approx(c_need_l)
+    assert plan_l["buy_margin"] == pytest.approx(100.0 - c_need_l)
+    before_order_l = liq_guard.post_levels(lv_l, plan_l["collateral"], 0.0)
+    assert before_order_l["x_block"] == pytest.approx(0.5, abs=1e-6)
+
+    # 예산이 c_need 보다 작으면 전액 담보만 배정
+    small = liq_guard.plan_injection(lv_s, budget=10.0, share=0.0, target_pct=4.0)
+    assert small["collateral"] == pytest.approx(10.0)
+    assert small["buy_margin"] == 0.0
+    assert small["unresolved"] is True
+
+
+def test_short_rearm_boundary():
+    assert liq_guard.rearm_ok(None, 1.0, 1.0, is_short=True)
+    assert not liq_guard.rearm_ok(1.0, 1.0, 1.0, is_short=True)
+    assert not liq_guard.rearm_ok(1.0, 1.009, 1.0, is_short=True)
+    assert liq_guard.rearm_ok(1.0, 1.01, 1.0, is_short=True)
+
+
+async def test_short_rearm_resets_mark_on_drop_but_keeps_split_count(monkeypatch):
+    set_mode("live")
+    runtime_flags.set_allow_short(True)
+    runtime_flags.set_guard_max_splits(5)
+    runtime_flags.set_guard_budget_usd(100.0)
+
+    w = World(monkeypatch, account([short_pos_x(1.5, mark=1.0)], avail="5000"))
+    monkeypatch.setattr(liq_guard, "fetch_market_margin", AsyncMock(return_value=ANT_MM))
+
+    await w.tick()
+    assert w.guard.await_count == 1
+    assert w.guard.await_args.kwargs["is_ask"] is True
+    assert liq_guard.load_state() == {"4": pytest.approx(1.0)}
+    assert liq_guard.load_splits() == {"4": 1}
+
+    # -0.5% 하락: rearm 유지, 재투입 0
+    w.acct = account([short_pos_x(1.5, mark=0.995)], avail="5000")
+    await w.tick()
+    assert w.guard.await_count == 1
+    assert liq_guard.load_state() == {"4": pytest.approx(1.0)}
+
+    # -1.1% 하락: last_mark 리셋되지만 split count 는 유지
+    w.acct = account([short_pos_x(1.5, mark=0.989)], avail="5000")
+    await w.tick()
+    assert w.guard.await_count == 2  # 리셋 직후 트리거 구간이면 즉시 재발동 가능
+    # 이번엔 안전한 가격으로 급락시켜 리셋만 일어나는 경우 확인
+    w.acct = account([short_pos_x(10.0, mark=0.95)], avail="5000")
+    await w.tick()
+    assert liq_guard.load_state() == {}
+    assert liq_guard.load_splits() == {"4": 2}
+
+
+async def test_max_splits_5_cap_and_reset_on_close(monkeypatch):
+    set_mode("live")
+    runtime_flags.set_allow_short(True)
+    runtime_flags.set_guard_max_splits(5)
+    runtime_flags.set_guard_budget_usd(1000.0)
+    runtime_flags.set_collateral_min_share(0.0)
+
+    w = World(monkeypatch, account([short_pos_x(1.5, mark=1.0)], avail="10000"))
+    w.guard.return_value = dca_engine.GuardResult(
+        symbol="ANT", collateral_sent=False, collateral_usdc=0.0, buy_margin=1000.0,
+    )
+    monkeypatch.setattr(liq_guard, "fetch_market_margin", AsyncMock(return_value=ANT_MM))
+
+    marks = [1.00, 1.01, 1.021, 1.032, 1.043]
+    for idx, m in enumerate(marks, 1):
+        w.acct = account([short_pos_x(1.5, mark=m)], avail="10000")
+        await w.tick()
+        assert w.guard.await_count == idx
+        assert liq_guard.load_splits() == {"4": idx}
+        assert f"({idx}/5회)" in w.sent[-1]
+        assert "숏 마진" in w.sent[-1]
+
+    # 6회차: 상한 도달 -> 투입 0건 + 상한 알림
+    w.acct = account([short_pos_x(1.5, mark=1.06)], avail="10000")
+    await w.tick()
+    assert w.guard.await_count == 5
+    assert any("[방어 상한 도달]" in msg and "5/5회 완료" in msg for msg in w.sent)
+
+    # 포지션 종료 시 분할 상태 자연 리셋
+    w.acct = account([], avail="10000")
+    await w.tick()
+    assert liq_guard.load_state() == {}
+    assert liq_guard.load_splits() == {}
+
+    # 재진입 시 다시 1/5회부터 투입 가능
+    w.acct = account([short_pos_x(1.5, mark=1.0)], avail="10000")
+    await w.tick()
+    assert w.guard.await_count == 6
+    assert liq_guard.load_splits() == {"4": 1}
+
+
+async def test_busy_rolls_back_split_count(monkeypatch):
+    set_mode("live")
+    runtime_flags.set_allow_short(True)
+    runtime_flags.set_guard_max_splits(5)
+    liq_guard.save_splits({"4": 2})
+
+    w = World(monkeypatch, account([short_pos_x(1.5, mark=1.0)], avail="5000"))
+    monkeypatch.setattr(liq_guard, "fetch_market_margin", AsyncMock(return_value=ANT_MM))
+    w.guard.return_value = dca_engine.GuardResult(symbol="ANT", busy=True)
+
+    await w.tick()
+    assert liq_guard.load_splits() == {"4": 2}
+    assert liq_guard.load_state() == {}
+
+
+async def test_symbols_filter_processes_only_configured_symbols(monkeypatch):
+    monkeypatch.setattr(config, "LIQ_GUARD_SYMBOLS", ["ANT"])
+    runtime_flags.set_allow_short(True)
+
+    ant = parsed(short_pos_x(1.5, mid=4, symbol="ANTUSD"))
+    btc_long = parsed(pos_x(1.5, mid=1, symbol="BTCUSD"))
+    eth_cross = parsed(raw_pos(mid=2, symbol="ETHUSD", margin_mode=0))
+    targets, skipped = liq_guard.select_guard_targets([ant, btc_long, eth_cross])
+    assert [t["symbol"] for t in targets] == ["ANTUSD"]
+    assert skipped == []  # 다른 종목은 조용히 무시(알림 도배 방지)
+
+    set_mode("live")
+    w = World(monkeypatch, account([
+        short_pos_x(1.5, mid=4, symbol="ANTUSD"),
+        pos_x(1.5, mid=1, symbol="BTCUSD"),
+        raw_pos(mid=2, symbol="ETHUSD", margin_mode=0),
+    ], avail="5000"))
+    monkeypatch.setattr(liq_guard, "fetch_market_margin", AsyncMock(return_value=ANT_MM))
+    await w.tick()
+    assert w.guard.await_count == 1
+    assert w.guard.await_args.args[0] == "ANTUSD"
+    assert not any("cross" in msg for msg in w.sent)
+
+
+def test_allow_short_default_false_excludes_short_and_true_includes():
+    short_p = parsed(short_pos_x(1.5, symbol="ANT"))
+    targets_off, skipped_off = liq_guard.select_guard_targets([short_p], allow_short=False)
+    assert targets_off == []
+    assert len(skipped_off) == 1 and "숏 포지션" in skipped_off[0][1]
+
+    targets_on, skipped_on = liq_guard.select_guard_targets([short_p], allow_short=True)
+    assert len(targets_on) == 1
+    assert skipped_on == []
+
+
+async def test_short_shadow_and_format_status_with_splits(monkeypatch):
+    set_mode("shadow")
+    runtime_flags.set_allow_short(True)
+    runtime_flags.set_guard_max_splits(5)
+    runtime_flags.set_guard_budget_usd(1000.0)
+    runtime_flags.set_collateral_min_share(0.0)
+    monkeypatch.setattr(liq_guard, "_now", lambda: 1000.0)
+
+    w = World(monkeypatch, account([short_pos_x(1.5, mark=1.0)], avail="5000"))
+    monkeypatch.setattr(liq_guard, "fetch_market_margin", AsyncMock(return_value=ANT_MM))
+    await w.tick()
+    assert w.guard.await_count == 0
+    assert "숏 5x (0/5회)" in w.sent[0]
+    assert "숏 마진 $1000" in w.sent[0]
+
+    status = liq_guard.format_status()
+    assert "롱/숏" in status
+    assert "최대 5회" in status
+    assert "$1,000" in status
+    assert "ANT 숏 5x (0/5회)" in status
