@@ -148,6 +148,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         f"  /guard short on|off               — 숏 포지션 방어 허용\n"
         f"  /guard budget <USD>               — 1회 투입 예산\n"
         f"  /guard splits <N>                 — 분할 상한(0=무제한)\n"
+        f"  /guard maxmargin <USD>            — 종목당 마진 상한(0=무제한)\n"
+        f"  /guard imf min|conservative       — 차단선 IMF 출처\n"
         f"  /guardstatus                      — 방어 투입 현황"
     )
 
@@ -702,7 +704,8 @@ async def cmd_guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     usage = (
         "사용법: /guard off|shadow|live  |  /guard share <0~1>  |  "
         "/guard interval <5~300초>  |  /guard short on|off  |  "
-        "/guard budget <USD>  |  /guard splits <N>"
+        "/guard budget <USD>  |  /guard splits <N>  |  "
+        "/guard maxmargin <USD>  |  /guard imf min|conservative"
     )
     if len(args) == 2 and args[0] == "interval":
         try:
@@ -749,6 +752,20 @@ async def cmd_guard(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
         label = "무제한" if n == 0 else f"{n}회"
         await update.message.reply_text(f"종목당 분할 상한: {label}")
+        return
+    if len(args) == 2 and args[0] == "maxmargin":
+        try:
+            usd = float(args[1])
+            runtime_flags.set_guard_max_margin_usd(usd)
+        except ValueError:
+            await update.message.reply_text("마진 상한은 0 이상의 숫자(USD)여야 해요 (0=무제한). 예: /guard maxmargin 3000")
+            return
+        label = "무제한" if usd == 0 else f"${usd:,.0f}"
+        await update.message.reply_text(f"종목당 최대 마진 상한: {label}")
+        return
+    if len(args) == 2 and args[0] == "imf" and args[1] in runtime_flags.BLOCK_IMF_SOURCES:
+        runtime_flags.set_block_imf_source(args[1])
+        await update.message.reply_text(f"차단선 IMF 출처: {args[1]}")
         return
     await update.message.reply_text(usage)
 

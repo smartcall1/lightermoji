@@ -40,27 +40,46 @@ async def get_account_index() -> int:
     return await fetch_account_index()
 
 
+def _strip_quote_suffix(symbol: str) -> str:
+    s = symbol.strip().upper()
+    if s.endswith("USDC"):
+        return s[:-4]
+    if s.endswith("USD"):
+        return s[:-3]
+    return s
+
+
 async def fetch_market_info(symbol: str) -> dict:
     """심볼 → {market_id, price_decimals, size_decimals, min_base_amount} 반환. 캐시됨."""
     if symbol in _market_cache:
         return _market_cache[symbol]
 
-    base_symbol = symbol.replace("USD", "").replace("USDC", "")
+    target = symbol.strip().upper()
+    base_symbol = _strip_quote_suffix(target)
     async with httpx.AsyncClient() as client:
         r = await client.get(f"{API_BASE}/orderBooks", headers=HEADERS, timeout=15)
         r.raise_for_status()
         books = r.json().get("order_books", [])
 
-    for book in books:
-        if book.get("symbol", "").upper() == base_symbol.upper():
-            info = {
-                "market_id": int(book["market_id"]),
-                "price_decimals": int(book.get("supported_price_decimals", 2)),
-                "size_decimals": int(book.get("supported_size_decimals", 4)),
-                "min_base_amount": float(book.get("min_base_amount", "0.001")),
-            }
-            _market_cache[symbol] = info
-            return info
+    matched = next(
+        (b for b in books if (b.get("symbol") or "").strip().upper() == target),
+        None,
+    )
+    if matched is None and base_symbol:
+        matched = next(
+            (b for b in books if (b.get("symbol") or "").strip().upper() == base_symbol),
+            None,
+        )
+
+    if matched is not None:
+        info = {
+            "market_id": int(matched["market_id"]),
+            "price_decimals": int(matched.get("supported_price_decimals", 2)),
+            "size_decimals": int(matched.get("supported_size_decimals", 4)),
+            "min_base_amount": float(matched.get("min_base_amount", "0.001")),
+        }
+        _market_cache[symbol] = info
+        return info
 
     raise ValueError(
         f"마켓 '{symbol}' (base: '{base_symbol}') 를 찾을 수 없음. "

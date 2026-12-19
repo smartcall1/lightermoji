@@ -201,3 +201,16 @@ def test_liq_guard_short_and_split_config():
     # 다른 테스트를 위해 기본 env 로 복원
     _load_config(_base_env("123"))
 
+
+def test_liq_guard_max_margin_config():
+    cfg = _load_config(_base_env("123"))
+    assert cfg.LIQ_GUARD_MAX_MARGIN_USD == 0.0
+    cfg2 = _load_config({**_base_env("123"), "LIQ_GUARD_MAX_MARGIN_USD": "3000"})
+    assert cfg2.LIQ_GUARD_MAX_MARGIN_USD == 3000.0
+    cfg3 = _load_config({**_base_env("123"), "LIQ_GUARD_MAX_MARGIN_USD": "-500"})
+    assert cfg3.LIQ_GUARD_MAX_MARGIN_USD == 0.0
+    cfg4 = _load_config({**_base_env("123"), "LIQ_GUARD_MAX_MARGIN_USD": " "})
+    assert cfg4.LIQ_GUARD_MAX_MARGIN_USD == 0.0
+    assert not set(cfg._parse_dca_markets()) & {"LIQ_GUARD_MAX_MARGIN_USD"}
+    _load_config(_base_env("123"))
+

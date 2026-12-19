@@ -144,6 +144,42 @@ def test_find_position_flexible_matching():
     assert _find_position(account, "LIT") is None
 
 
+def test_find_position_exact_match_forex_and_priority():
+    account = {
+        "positions": [
+            {
+                "symbol": "JPYUSD",
+                "position": "100.0",
+                "avg_entry_price": "0.01",
+                "position_value": "1.0",
+                "unrealized_pnl": "0.0",
+                "liquidation_price": "0.02",
+                "allocated_margin": "1.0",
+                "initial_margin_fraction": "10",
+                "sign": 1,
+            },
+            {
+                "symbol": "USDJPY",
+                "position": "61.8",
+                "avg_entry_price": "160.0",
+                "position_value": "10000.0",
+                "unrealized_pnl": "0.0",
+                "liquidation_price": "167.78",
+                "allocated_margin": "500.0",
+                "initial_margin_fraction": "5",
+                "sign": -1,
+            },
+        ]
+    }
+    p = _find_position(account, "USDJPY")
+    assert p is not None and p["symbol"] == "USDJPY"
+    p_lower = _find_position(account, " usdjpy ")
+    assert p_lower is not None and p_lower["symbol"] == "USDJPY"
+    p_jpy = _find_position(account, "JPY")
+    assert p_jpy is not None and p_jpy["symbol"] == "JPYUSD"
+    assert _find_position(account, "USD") is None
+
+
 def test_format_close_notification_success():
     result = CloseResult(
         symbol="SKHYNIXUSD",

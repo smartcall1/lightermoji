@@ -71,11 +71,26 @@ def _calc_order_price(
     return base_price * (1 - delta if is_ask else 1 + delta)
 
 
+def _strip_quote_suffix(symbol: str) -> str:
+    s = symbol.strip().upper()
+    if s.endswith("USDC"):
+        return s[:-4]
+    if s.endswith("USD"):
+        return s[:-3]
+    return s
+
+
 def _find_position(account: dict, symbol: str) -> dict | None:
-    target_base = symbol.replace("USD", "").replace("USDC", "").upper()
-    for p in parse_positions(account):
-        p_base = p["symbol"].replace("USD", "").replace("USDC", "").upper()
-        if p_base == target_base:
+    positions = parse_positions(account)
+    target = symbol.strip().upper()
+    for p in positions:
+        if p["symbol"].strip().upper() == target:
+            return p
+    target_base = _strip_quote_suffix(target)
+    if not target_base:
+        return None
+    for p in positions:
+        if _strip_quote_suffix(p["symbol"]) == target_base:
             return p
     return None
 

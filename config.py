@@ -135,6 +135,7 @@ LIQ_GUARD_ALERT_COOLDOWN_SEC: int = int(os.getenv("LIQ_GUARD_ALERT_COOLDOWN_SEC"
 LIQ_GUARD_SHADOW_HOURLY_SEC: int = int(os.getenv("LIQ_GUARD_SHADOW_HOURLY_SEC", "3600"))
 LIQ_GUARD_ALLOW_SHORT: bool = _env_bool("LIQ_GUARD_ALLOW_SHORT", False)
 LIQ_GUARD_MAX_SPLITS: int = max(0, int(os.getenv("LIQ_GUARD_MAX_SPLITS", "0").strip() or "0"))
+LIQ_GUARD_MAX_MARGIN_USD: float = max(0.0, float(os.getenv("LIQ_GUARD_MAX_MARGIN_USD", "0").strip() or "0"))
 LIQ_GUARD_SYMBOLS: list[str] = [
     s.strip().upper() for s in os.getenv("LIQ_GUARD_SYMBOLS", "").split(",") if s.strip()
 ]

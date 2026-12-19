@@ -142,3 +142,39 @@ def set_guard_max_splits(n: int) -> None:
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
         raise ValueError("분할 상한은 0 이상의 정수여야 합니다 (0=무제한)")
     _save({"guard_max_splits": int(n)})
+
+
+def guard_max_margin_usd() -> float:
+    """종목당 최대 마진 상한(USD, 0=무제한). 파일 값이 0 이상 유한수이면 .env 기본값을 덮어쓴다."""
+    val = _load().get("guard_max_margin_usd")
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val >= 0:
+        return float(val)
+    default = float(config.LIQ_GUARD_MAX_MARGIN_USD)
+    return default if math.isfinite(default) and default >= 0 else 0.0
+
+
+def set_guard_max_margin_usd(usd: float) -> None:
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd < 0:
+        raise ValueError("maxmargin 은 0 이상의 숫자여야 합니다 (0=무제한)")
+    _save({"guard_max_margin_usd": float(usd)})
+
+
+BLOCK_IMF_SOURCES = ("conservative", "min")
+
+
+def block_imf_source() -> str:
+    """차단선 IMF 출처(conservative|min). 알 수 없는 값은 안전하게 conservative."""
+    val = _load().get("block_imf_source")
+    if isinstance(val, str) and val.strip().lower() in BLOCK_IMF_SOURCES:
+        return val.strip().lower()
+    default = str(config.LIQ_GUARD_BLOCK_IMF_SOURCE).strip().lower()
+    return default if default in BLOCK_IMF_SOURCES else "conservative"
+
+
+def set_block_imf_source(src: str) -> None:
+    if not isinstance(src, str):
+        raise ValueError(f"block_imf_source 는 {'|'.join(BLOCK_IMF_SOURCES)} 중 하나여야 합니다")
+    src = src.strip().lower()
+    if src not in BLOCK_IMF_SOURCES:
+        raise ValueError(f"block_imf_source 는 {'|'.join(BLOCK_IMF_SOURCES)} 중 하나여야 합니다")
+    _save({"block_imf_source": src})

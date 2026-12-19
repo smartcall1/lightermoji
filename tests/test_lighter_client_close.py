@@ -137,3 +137,43 @@ def test_limit_sell_signs_ask_and_closes(monkeypatch):
         assert kw["order_type"] == FakeSigner.ORDER_TYPE_LIMIT
         assert kw["time_in_force"] == FakeSigner.ORDER_TIME_IN_FORCE_GOOD_TILL_TIME
         assert kw["reduce_only"] is False
+
+
+def test_fetch_market_info_exact_match_and_suffix_fallback(monkeypatch):
+    import pytest
+
+    books = [
+        {"symbol": "JPY", "market_id": 92, "supported_price_decimals": 4, "supported_size_decimals": 1, "min_base_amount": "1"},
+        {"symbol": "USDJPY", "market_id": 91, "supported_price_decimals": 3, "supported_size_decimals": 2, "min_base_amount": "0.1"},
+        {"symbol": "EURUSD", "market_id": 93, "supported_price_decimals": 4, "supported_size_decimals": 2, "min_base_amount": "0.1"},
+        {"symbol": "NVDA", "market_id": 10, "supported_price_decimals": 2, "supported_size_decimals": 3, "min_base_amount": "0.01"},
+    ]
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"order_books": books}
+
+    class FakeAsyncClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, *args, **kwargs):
+            return FakeResp()
+
+    monkeypatch.setattr(lc, "_market_cache", {})
+    monkeypatch.setattr(lc.httpx, "AsyncClient", FakeAsyncClient)
+
+    assert asyncio.run(lc.fetch_market_info("USDJPY"))["market_id"] == 91
+    assert asyncio.run(lc.fetch_market_info("EURUSD"))["market_id"] == 93
+    assert asyncio.run(lc.fetch_market_info("NVDAUSD"))["market_id"] == 10
+    assert asyncio.run(lc.fetch_market_info("NVDAUSDC"))["market_id"] == 10
+    with pytest.raises(ValueError):
+        asyncio.run(lc.fetch_market_info("UNKNOWNUSD"))
+    with pytest.raises(ValueError):
+        asyncio.run(lc.fetch_market_info("USD"))

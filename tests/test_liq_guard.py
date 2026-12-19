@@ -1032,3 +1032,86 @@ async def test_short_shadow_and_format_status_with_splits(monkeypatch):
     assert "최대 5회" in status
     assert "$1,000" in status
     assert "ANT 숏 5x (0/5회)" in status
+
+
+def _long_pos_with_margin(margin: float, x_block_pct: float = 1.9, mark: float = 100.0):
+    """차단선(5%)까지 x_block_pct% 이고 할당 마진이 정확히 margin 인 롱 isolated 4x 포지션."""
+    a = 0.05 + (x_block_pct / 100.0) * 0.95
+    n = margin / a
+    size = n / mark
+    liq = (n - margin) / (size * (1 - 0.012))
+    return raw_pos(mid=1, symbol="BTCUSD", size=size, mark=mark, margin=margin, liq=liq, imf=25.0)
+
+
+async def test_max_margin_cap_allows_at_boundary_and_blocks_over(monkeypatch):
+    set_mode("live")
+    runtime_flags.set_guard_max_margin_usd(3000.0)
+    runtime_flags.set_guard_budget_usd(250.0)
+
+    # 현재 마진 $2,750 + 투입 $250 == $3,000 -> 허용
+    w = World(monkeypatch, account([_long_pos_with_margin(2750.0)], avail="5000"))
+    await w.tick()
+    assert w.guard.await_count == 1
+    assert "마진 상한 $3,000" in liq_guard.format_status()
+
+    # 현재 마진 $2,751 + 투입 $250 > $3,000 -> 0투입 + 알림
+    liq_guard.save_state({})
+    liq_guard._alert_last.clear()
+    w.acct = account([_long_pos_with_margin(2751.0)], avail="5000")
+    await w.tick()
+    assert w.guard.await_count == 1
+    assert any(
+        "[방어 마진 상한 도달]" in msg and "$2,751" in msg and "$250" in msg and "$3,000" in msg
+        for msg in w.sent
+    )
+
+    # 현재 마진 $3,000 + 투입 $250 > $3,000 -> 0투입 + 알림
+    w.sent.clear()
+    liq_guard._alert_last.clear()
+    w.acct = account([_long_pos_with_margin(3000.0)], avail="5000")
+    await w.tick()
+    assert w.guard.await_count == 1
+    assert any(
+        "[방어 마진 상한 도달]" in msg and "$3,000" in msg and "$250" in msg
+        for msg in w.sent
+    )
+
+
+async def test_usdjpy_short_block_imf_source_min_vs_conservative(monkeypatch):
+    usdjpy_mm = {
+        "min_initial_margin_fraction": 200,
+        "default_initial_margin_fraction": 666,
+        "maintenance_margin_fraction": 120,
+    }
+    mark = 161.712
+    n = 10_000.0
+    size = n / mark
+    margin = 500.0
+    expected_p_part = (n + margin) / (size * (1 + 0.012))
+    pos = raw_pos(
+        mid=91, symbol="USDJPY", size=size, mark=mark, margin=margin, upnl=0.0,
+        sign=-1, margin_mode=1, liq=expected_p_part, imf=5.0, entry=mark,
+    )
+
+    # conservative (default_imf=6.66%): a=5% < 6.66% -> x_block < 0 (오발동 구간)
+    lv_cons = liq_guard.compute_levels(parsed(pos), usdjpy_mm)
+    assert lv_cons["imf"] == pytest.approx(0.0666)
+    assert lv_cons["x_block"] < 0
+    assert lv_cons["p_part"] == pytest.approx(expected_p_part)
+
+    # min (min_imf=2.0%): a=5% > 2.0% -> x_block = (0.05-0.02)/1.02*100 ≈ +2.94% > 0
+    runtime_flags.set_block_imf_source("min")
+    lv_min = liq_guard.compute_levels(parsed(pos), usdjpy_mm)
+    assert lv_min["imf"] == pytest.approx(0.02)
+    assert lv_min["x_block"] == pytest.approx((0.05 - 0.02) / 1.02 * 100.0)
+    assert lv_min["x_block"] > config.LIQ_GUARD_TRIGGER_PCT
+    assert lv_min["p_part"] == pytest.approx(expected_p_part)
+
+    # live guard_tick 에서도 오발동 없이 통과
+    set_mode("live")
+    runtime_flags.set_allow_short(True)
+    w = World(monkeypatch, account([pos], avail="5000"))
+    monkeypatch.setattr(liq_guard, "fetch_market_margin", AsyncMock(return_value=usdjpy_mm))
+    await w.tick()
+    assert w.guard.await_count == 0
+    assert not any("불일치" in msg for msg in w.sent)

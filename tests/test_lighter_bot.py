@@ -323,3 +323,48 @@ async def test_cmd_guard_short_budget_splits(tmp_path, monkeypatch, mock_update,
     await cmd_guard(mock_update, mock_context)
     assert runtime_flags.guard_max_splits() == 0
     assert "무제한" in mock_update.message.reply_text.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_cmd_guard_maxmargin_and_imf(tmp_path, monkeypatch, mock_update, mock_context):
+    import runtime_flags
+    import config
+    from lighter_bot import cmd_guard, cmd_start
+
+    monkeypatch.setattr(runtime_flags, "FLAGS_PATH", str(tmp_path / "data" / "runtime_flags.json"))
+    monkeypatch.setattr(config, "LIQ_GUARD_MAX_MARGIN_USD", 0.0)
+    monkeypatch.setattr(config, "LIQ_GUARD_BLOCK_IMF_SOURCE", "conservative")
+
+    mock_context.args = ["maxmargin", "3000"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.guard_max_margin_usd() == pytest.approx(3000.0)
+    assert "$3,000" in mock_update.message.reply_text.call_args[0][0]
+
+    for bad in ("-10", "nan", "inf", "abc"):
+        mock_context.args = ["maxmargin", bad]
+        await cmd_guard(mock_update, mock_context)
+        assert runtime_flags.guard_max_margin_usd() == pytest.approx(3000.0)
+
+    mock_context.args = ["maxmargin", "0"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.guard_max_margin_usd() == 0.0
+    assert "무제한" in mock_update.message.reply_text.call_args[0][0]
+
+    mock_context.args = ["imf", "min"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.block_imf_source() == "min"
+    assert "min" in mock_update.message.reply_text.call_args[0][0]
+
+    mock_context.args = ["imf", "invalid"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.block_imf_source() == "min"
+    assert "사용법:" in mock_update.message.reply_text.call_args[0][0]
+
+    mock_context.args = ["imf", "conservative"]
+    await cmd_guard(mock_update, mock_context)
+    assert runtime_flags.block_imf_source() == "conservative"
+
+    await cmd_start(mock_update, mock_context)
+    help_text = mock_update.message.reply_text.call_args[0][0]
+    assert "/guard maxmargin" in help_text
+    assert "/guard imf" in help_text

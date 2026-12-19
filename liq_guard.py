@@ -55,7 +55,7 @@ def market_fractions(mm: dict | None) -> tuple[float, float] | None:
     mn = _frac(mm.get("min_initial_margin_fraction"))
     if mmf is None or mn is None:
         return None
-    if config.LIQ_GUARD_BLOCK_IMF_SOURCE == "min":
+    if runtime_flags.block_imf_source() == "min":
         return mn, mmf
     df = _frac(mm.get("default_initial_margin_fraction"))
     if df is None:
@@ -496,6 +496,14 @@ async def _handle_position(
         await _alert(send, f"maxsplits:{mid}",
                      f"[방어 상한 도달] {pos['name']} {split_count}/{max_splits}회 완료 — 추가 투입 안 함")
         return available
+    max_margin = runtime_flags.guard_max_margin_usd()
+    cur_margin = float(pos.get("margin") or 0)
+    if max_margin > 0 and cur_margin + budget > max_margin + 1e-9:
+        await _alert(
+            send, f"maxmargin:{mid}",
+            f"[방어 마진 상한 도달] {pos['name']} 현재 마진 ${cur_margin:,.0f} + 투입 ${budget:,.0f} > 상한 ${max_margin:,.0f} — 추가 투입 안 함",
+        )
+        return available
     if not rearm_ok(state.get(mid), lv["mark"], config.LIQ_GUARD_REARM_PCT, is_short=lv["is_short"]):
         direction = "상승" if lv["is_short"] else "하락"
         log.info("[GUARD] %s 트리거 상태이나 직전 투입가 대비 %.1f%% 미만 %s - 재발동 대기",
@@ -589,14 +597,16 @@ def format_status() -> str:
     dca = "켜짐" if runtime_flags.regular_dca_enabled() else "꺼짐"
     budget = runtime_flags.guard_budget_usd()
     max_splits = runtime_flags.guard_max_splits()
+    max_margin = runtime_flags.guard_max_margin_usd()
     short_txt = " · 롱/숏" if runtime_flags.allow_short() else ""
     split_txt = f" · 최대 {max_splits}회" if max_splits > 0 else ""
+    margin_txt = f" · 마진 상한 ${max_margin:,.0f}" if max_margin > 0 else ""
     lines = [
         f"[방어 상태] 라이터 · {runtime_flags.guard_mode()}{short_txt}",
         f"{runtime_flags.guard_interval_sec()}초마다 확인 · {last} · 정기 DCA {dca}",
         f"투입 조건: 차단선까지 {config.LIQ_GUARD_TRIGGER_PCT:.1f}% 아래면 "
         f"${budget:,.0f} (담보 {runtime_flags.collateral_min_share() * 100:.0f}%), "
-        f"{config.LIQ_GUARD_TARGET_PCT:.1f}%까지 회복이 목표{split_txt}",
+        f"{config.LIQ_GUARD_TARGET_PCT:.1f}%까지 회복이 목표{split_txt}{margin_txt}",
         "",
     ]
     if not _status:
